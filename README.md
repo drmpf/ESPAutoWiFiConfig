@@ -21,6 +21,7 @@ This code may be freely used for both private and commercial use
 Provide this copyright is maintained.    
 
 # Revisions
+Version 2.3.0 modified to compile under ESP32 V4, needs atleast V3  
 Version 2.2.2 added optional deviceName  
 Version 2.2.1 corrected docs  
 Version 2.2 added padding to EEPROM offset   

@@ -307,7 +307,9 @@ static bool tryToConnectToConfiguredWiFiNetwork() {
     if (validIp) {
       IPAddress gateway(ip[0], ip[1], ip[2], 1); // set gatway to ... 1
       IPAddress subnet_ip = IPAddress(255, 255, 255, 0);
-      WiFi.config(ip, gateway, subnet_ip, dns1, dns2);
+      if (!WiFi.config(ip, gateway, subnet_ip, dns1, dns2)) {
+	    return false;
+	  }
     } else {
       if (debugPtr) {
         debugPtr->print("Using DHCP, staticIP is invalid: "); debugPtr->println(storage.staticIP);

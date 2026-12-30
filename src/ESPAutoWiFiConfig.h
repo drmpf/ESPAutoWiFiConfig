@@ -42,10 +42,11 @@
   For ESP32 C3/S2/S3  which pin drives the ws2812 addressable RGB led
   be careful not to use -ve pin numbers for boards that do not have ws2812 addressable RGB led
   NOTE use -ve pin value => use ws2812 driver
-  For ESP32C3_RGB_LED use int pinNo = -8;  // not -ve to enable ws2818 driver
-  For ESP32-S2-DevKitM-1 	use  int pinNo = -18; // not -ve to enable ws2818 driver
-  For ESP32-S2-Saola-1 	use pinNo = -18;  // not -ve to enable ws2818 driver
-  For ESP32-S3-DevKitC-1 	use pinNo = -48; // not -ve to enable ws2818 driver
+  For Firebeetle ESP32-2 use int pinNo -5;  // note -ve to enable ws2818 driver
+  For ESP32C3_RGB_LED use int pinNo = -8;  // note -ve to enable ws2818 driver
+  For ESP32-S2-DevKitM-1 	use  int pinNo = -18; // note -ve to enable ws2818 driver
+  For ESP32-S2-Saola-1 	use pinNo = -18;  // note -ve to enable ws2818 driver
+  For ESP32-S3-DevKitC-1 	use pinNo = -48; // note -ve to enable ws2818 driver
   bool highForLedOn = true; // set to false if you wan the ws2812 to stay on when connected
   // normally led turns off when WiFi connected
 */

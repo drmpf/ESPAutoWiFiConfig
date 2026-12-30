@@ -1,3 +1,6 @@
+// WS2812 output for ESP32 boards using the Arduino ESP32 core's RMT API
+// Requires Arduino ESP32 board support V3 or later
+// (the legacy ESP-IDF driver/rmt.h used previously was removed in ESP-IDF 6, i.e. board support V4)
 // Implements the RMT peripheral on Espressif SoCs
 // Copyright (c) 2020 Lucian Copeland for Adafruit Industries
 
@@ -16,167 +19,70 @@
    See the License for the specific language governing permissions and
    limitations under the License.
 */
+
 #if defined(ESP8266)
   // esp8266 ws2812 not supported
 
 #elif defined(ESP32)
 
 #include <Arduino.h>
-#include "driver/rmt.h"
 
-#if defined(ESP_IDF_VERSION)
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(4, 0, 0)
-#define HAS_ESP_IDF_4
-#endif
-#endif
+// RMT tick is 100ns
+#define WS2812_RMT_FREQ_HZ (10000000)
 
-// This code is adapted from the ESP-IDF v3.4 RMT "led_strip" example, altered
-// to work with the Arduino version of the ESP-IDF (3.2)
+// pulse lengths in 100ns ticks
+#define WS2812_T0H_TICKS (4)
+#define WS2812_T0L_TICKS (8)
+#define WS2812_T1H_TICKS (8)
+#define WS2812_T1L_TICKS (4)
 
-#define WS2812_T0H_NS (400)
-#define WS2812_T0L_NS (850)
-#define WS2812_T1H_NS (800)
-#define WS2812_T1L_NS (450)
+#define WS2811_T0H_TICKS (5)
+#define WS2811_T0L_TICKS (20)
+#define WS2811_T1H_TICKS (12)
+#define WS2811_T1L_TICKS (13)
 
-#define WS2811_T0H_NS (500)
-#define WS2811_T0L_NS (2000)
-#define WS2811_T1H_NS (1200)
-#define WS2811_T1L_NS (1300)
+/**
+   Send pixel data to the WS2812/WS2811 led(s). Blocks until all the data has been sent.
+   The RMT channel stays allocated to the pin between calls. rmtInit() with unchanged settings reuses it.
+   Called from ESP32_WS2812Flasher::show(), which handles the latch time between calls.
 
-static uint32_t t0h_ticks = 0;
-static uint32_t t1h_ticks = 0;
-static uint32_t t0l_ticks = 0;
-static uint32_t t1l_ticks = 0;
-
-// Limit the number of RMT channels available for the Neopixels. Defaults to all
-// channels (8 on ESP32, 4 on ESP32-S2 and S3). Redefining this value will free
-// any channels with a higher number for other uses, such as IR send-and-recieve
-// libraries. Redefine as 1 to restrict Neopixels to only a single channel.
-#define ADAFRUIT_RMT_CHANNEL_MAX RMT_CHANNEL_MAX
-
-#define RMT_LL_HW_BASE  (&RMT)
-
-bool rmt_reserved_channels[ADAFRUIT_RMT_CHANNEL_MAX];
-
-static void IRAM_ATTR ws2812_rmt_adapter(const void *src, rmt_item32_t *dest, size_t src_size,
-    size_t wanted_num, size_t *translated_size, size_t *item_num)
-{
-  if (src == NULL || dest == NULL) {
-    *translated_size = 0;
-    *item_num = 0;
-    return;
-  }
-  const rmt_item32_t bit0 = {{{ t0h_ticks, 1, t0l_ticks, 0 }}}; //Logical 0
-  const rmt_item32_t bit1 = {{{ t1h_ticks, 1, t1l_ticks, 0 }}}; //Logical 1
-  size_t size = 0;
-  size_t num = 0;
-  uint8_t *psrc = (uint8_t *)src;
-  rmt_item32_t *pdest = dest;
-  while (size < src_size && num < wanted_num) {
-    for (int i = 0; i < 8; i++) {
-      // MSB first
-      if (*psrc & (1 << (7 - i))) {
-        pdest->val =  bit1.val;
-      } else {
-        pdest->val =  bit0.val;
-      }
-      num++;
-      pdest++;
-    }
-    size++;
-    psrc++;
-  }
-  *translated_size = size;
-  *item_num = num;
-}
-
-IRAM_ATTR void espShow(uint8_t pin, uint8_t *pixels, uint32_t numBytes, boolean is800KHz) {
-  // Reserve channel
-  rmt_channel_t channel = ADAFRUIT_RMT_CHANNEL_MAX;
-  for (size_t i = 0; i < ADAFRUIT_RMT_CHANNEL_MAX; i++) {
-    if (!rmt_reserved_channels[i]) {
-      rmt_reserved_channels[i] = true;
-      channel = i;
-      break;
-    }
-  }
-  if (channel == ADAFRUIT_RMT_CHANNEL_MAX) {
-    // Ran out of channels!
+   @param pin -- the GPIO connected to the led data in
+   @param pixels -- the bytes to send, in the order the led expects (GRB), each sent MSB first
+   @param numBytes -- number of bytes in pixels, 3 per led. The RMT symbols are built on the stack,
+                      32 bytes of stack per pixel byte, so this is only suitable for a few leds
+   @param is800KHz -- non-zero for 800KHz WS2812 timing, 0 for 400KHz WS2811 timing
+   @return nothing. If the RMT channel cannot be allocated, logs an error and the led is not updated
+*/
+void espShow(uint16_t pin, uint8_t *pixels, uint32_t numBytes, uint8_t is800KHz) {
+  if (!rmtInit(pin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, WS2812_RMT_FREQ_HZ)) {
+    log_e("WS2812 RMT init failed for GPIO%u", pin);
     return;
   }
 
-#if defined(HAS_ESP_IDF_4)
-  rmt_config_t config = RMT_DEFAULT_CONFIG_TX(pin, channel);
-  config.clk_div = 2;
-#else
-  // Match default TX config from ESP-IDF version 3.4
-  rmt_config_t config = {
-    .rmt_mode = RMT_MODE_TX,
-    .channel = channel,
-    .gpio_num = pin,
-    .clk_div = 2,
-    .mem_block_num = 1,
-    .tx_config = {
-      .carrier_freq_hz = 38000,
-      .carrier_level = RMT_CARRIER_LEVEL_HIGH,
-      .idle_level = RMT_IDLE_LEVEL_LOW,
-      .carrier_duty_percent = 33,
-      .carrier_en = false,
-      .loop_en = false,
-      .idle_output_en = true,
-    }
-  };
-#endif
-  rmt_config(&config);
-  rmt_driver_install(config.channel, 0, 0);
-
-  // Convert NS timings to ticks
-  uint32_t counter_clk_hz = 0;
-
-#if defined(HAS_ESP_IDF_4)
-  rmt_get_counter_clock(channel, &counter_clk_hz);
-#else
-  // this emulates the rmt_get_counter_clock() function from ESP-IDF 3.4
-  if (RMT_LL_HW_BASE->conf_ch[config.channel].conf1.ref_always_on == RMT_BASECLK_REF) {
-    uint32_t div_cnt = RMT_LL_HW_BASE->conf_ch[config.channel].conf0.div_cnt;
-    uint32_t div = div_cnt == 0 ? 256 : div_cnt;
-    counter_clk_hz = REF_CLK_FREQ / (div);
-  } else {
-    uint32_t div_cnt = RMT_LL_HW_BASE->conf_ch[config.channel].conf0.div_cnt;
-    uint32_t div = div_cnt == 0 ? 256 : div_cnt;
-    counter_clk_hz = APB_CLK_FREQ / (div);
-  }
-#endif
-
-  // NS to tick converter
-  float ratio = (float)counter_clk_hz / 1e9;
-
+  rmt_data_t bit0 = { .level0 = 1, .level1 = 0 }; // Logical 0
+  rmt_data_t bit1 = { .level0 = 1, .level1 = 0 }; // Logical 1
   if (is800KHz) {
-    t0h_ticks = (uint32_t)(ratio * WS2812_T0H_NS);
-    t0l_ticks = (uint32_t)(ratio * WS2812_T0L_NS);
-    t1h_ticks = (uint32_t)(ratio * WS2812_T1H_NS);
-    t1l_ticks = (uint32_t)(ratio * WS2812_T1L_NS);
+    bit0.duration0 = WS2812_T0H_TICKS;
+    bit0.duration1 = WS2812_T0L_TICKS;
+    bit1.duration0 = WS2812_T1H_TICKS;
+    bit1.duration1 = WS2812_T1L_TICKS;
   } else {
-    t0h_ticks = (uint32_t)(ratio * WS2811_T0H_NS);
-    t0l_ticks = (uint32_t)(ratio * WS2811_T0L_NS);
-    t1h_ticks = (uint32_t)(ratio * WS2811_T1H_NS);
-    t1l_ticks = (uint32_t)(ratio * WS2811_T1L_NS);
+    bit0.duration0 = WS2811_T0H_TICKS;
+    bit0.duration1 = WS2811_T0L_TICKS;
+    bit1.duration0 = WS2811_T1H_TICKS;
+    bit1.duration1 = WS2811_T1L_TICKS;
   }
 
-  // Initialize automatic timing translator
-  rmt_translator_init(config.channel, ws2812_rmt_adapter);
-
-  // Write and wait to finish
-  rmt_write_sample(config.channel, pixels, (size_t)numBytes, true);
-  rmt_wait_tx_done(config.channel, pdMS_TO_TICKS(100));
-
-  // Free channel again
-  rmt_driver_uninstall(config.channel);
-  rmt_reserved_channels[channel] = false;
-
-  gpio_set_direction(pin, GPIO_MODE_OUTPUT);
+  rmt_data_t symbols[numBytes * 8];
+  size_t num = 0;
+  for (uint32_t n = 0; n < numBytes; n++) {
+    for (int i = 7; i >= 0; i--) { // MSB first
+      symbols[num++] = (pixels[n] & (1 << i)) ? bit1 : bit0;
+    }
+  }
+  rmtWrite(pin, symbols, num, RMT_WAIT_FOR_EVER);
 }
 
-#elif
+#else
 #error "Only ESP8266 and ESP32 and ESP32 C3/S2/S3 etc boards supported"
 #endif
